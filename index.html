@@ -3017,18 +3017,32 @@ function getFaviconUrl(url) {
 }
 
 // ─── Smart link opener ───────────────────────────────────────────────────────
+// Chrome Android handles intent:// URLs only when triggered via <a> click,
+// not via window.location.href. openViaAnchor() creates an invisible anchor
+// and clicks it inside the user-gesture event so Chrome allows the navigation.
+function openViaAnchor(href) {
+  const a = document.createElement('a');
+  a.href = href;
+  a.style.display = 'none';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+}
+
 // Handles three URL types at click time (stored URL is never changed):
-//   1. Play Store  https://play.google.com/store/apps/details?id=PACKAGE
-//      → builds an Android Intent that tries to open the installed app first,
-//        falls back to the Play Store URL if the app is not installed.
+//   1. https://play.google.com/store/apps/details?id=PACKAGE
+//      → builds Android Intent; Chrome opens the installed app if present,
+//        or falls back to the Play Store page via S.browser_fallback_url.
+//        No timeout is used — the fallback is embedded in the Intent itself,
+//        so Chrome only triggers it when no Activity can handle the Intent.
 //   2. intent://...
-//      → passed through directly to Android's intent resolver.
-//   3. Any other https:// / http://
-//      → opened normally with window.open.
+//      → passed directly to Chrome via anchor click.
+//   3. Any other URL
+//      → opened with window.open (new tab), unchanged from before.
 function openSmartLink(url) {
-  // ── type 2: already an intent URL ──────────────────────────────────────────
+  // ── type 2: raw intent URL ─────────────────────────────────────────────────
   if (url.startsWith('intent://')) {
-    window.location.href = url;
+    openViaAnchor(url);
     return;
   }
 
@@ -3036,14 +3050,17 @@ function openSmartLink(url) {
   try {
     const parsed = new URL(url);
     const isPlayStore =
-      (parsed.hostname === 'play.google.com' || parsed.hostname === 'market.android.com') &&
+      (parsed.hostname === 'play.google.com' ||
+       parsed.hostname === 'market.android.com') &&
       parsed.pathname.startsWith('/store/apps/details');
+
+    // URLSearchParams handles ?id=...&hl=iw and similar extra params correctly
     const packageId = parsed.searchParams.get('id');
 
     if (isPlayStore && packageId) {
-      // Build intent: try to launch the installed app via its MAIN/LAUNCHER activity.
-      // S.browser_fallback_url makes Chrome fall back to the Play Store page when
-      // no Activity can handle the intent (app not installed or no launcher activity).
+      // S.browser_fallback_url is the ONLY fallback mechanism used.
+      // Chrome triggers it automatically when no Activity handles the Intent —
+      // no timeout or secondary navigation is needed.
       const fallback = encodeURIComponent(url);
       const intentUrl =
         `intent://#Intent;` +
@@ -3052,12 +3069,12 @@ function openSmartLink(url) {
         `package=${packageId};` +
         `S.browser_fallback_url=${fallback};` +
         `end`;
-      window.location.href = intentUrl;
+      openViaAnchor(intentUrl);
       return;
     }
-  } catch { /* not a valid URL — fall through to window.open */ }
+  } catch { /* not a valid URL — fall through */ }
 
-  // ── type 3: regular https link ─────────────────────────────────────────────
+  // ── type 3: regular https/http link ────────────────────────────────────────
   window.open(url, '_blank');
 }
 
